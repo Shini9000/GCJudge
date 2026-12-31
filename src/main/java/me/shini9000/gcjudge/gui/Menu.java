@@ -1,84 +1,87 @@
 package me.shini9000.gcjudge.gui;
 
-import me.shini9000.gcjudge.utils.PlayerMenuUtils;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
-/*
-    Defines the behavior and attributes of all menus in our plugin
- */
-public abstract class Menu implements InventoryHolder {
+/** A chest menu where each button carries its own click action. */
+public final class Menu implements InventoryHolder {
 
-    //Protected values that can be accessed in the menus
-    protected PlayerMenuUtils playerMenuUtils;
-    protected Inventory inventory;
-    protected ItemStack FILLER_GLASS = makeItem(Material.GRAY_STAINED_GLASS_PANE, " ");
+    private final Inventory inventory;
+    private final Map<Integer, Runnable> actions = new HashMap<>();
 
-    //Constructor for Menu. Pass in a PlayerMenuUtility so that
-    // we have information on who's menu this is and
-    // what info is to be transfered
-    public Menu(PlayerMenuUtils PlayerMenuUtils) {
-        this.playerMenuUtils = PlayerMenuUtils;
+    public Menu(int rows, String title) {
+        inventory = Bukkit.createInventory(this, rows * 9, Component.text(title));
+        ItemStack filler = item(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.GRAY);
+        for (int i = 0; i < inventory.getSize(); i++) inventory.setItem(i, filler);
     }
 
-    //let each menu decide their name
-    public abstract String getMenuName();
-
-    //let each menu decide their slot amount
-    public abstract int getSlots();
-
-    //let each menu decide how the items in the menu will be handled when clicked
-    public abstract void handleMenu(InventoryClickEvent e);
-
-    //let each menu decide what items are to be placed in the inventory menu
-    public abstract void setMenuItems();
-
-    //When called, an inventory is created and opened for the player
-    public void open() {
-        //The owner of the inventory created is the Menu itself,
-        // so we are able to reverse engineer the Menu object from the
-        // inventoryHolder in the MenuListener class when handling clicks
-        inventory = Bukkit.createInventory(this, getSlots(), getMenuName());
-
-        //grab all the items specified to be used for this menu and add to inventory
-        this.setMenuItems();
-
-        //open the inventory for the player
-        playerMenuUtils.getOwner().openInventory(inventory);
+    public Menu button(int slot, ItemStack item, Runnable action) {
+        inventory.setItem(slot, item);
+        if (action != null) actions.put(slot, action);
+        return this;
     }
 
-    //Overridden method from the InventoryHolder interface
+    public Menu icon(int slot, ItemStack item) {
+        return button(slot, item, null);
+    }
+
+    public void open(Player player) {
+        player.openInventory(inventory);
+    }
+
+    Runnable action(int slot) { return actions.get(slot); }
+
     @Override
-    public Inventory getInventory() {
-        return inventory;
-    }
+    public Inventory getInventory() { return inventory; }
 
-    //Helpful utility method to fill all remaining slots with "filler glass"
-    public void setFillerGlass(){
-        for (int i = 0; i < getSlots(); i++) {
-            if (inventory.getItem(i) == null){
-                inventory.setItem(i, FILLER_GLASS);
-            }
+    public static ItemStack item(Material material, String name, TextColor color, String... lore) {
+        ItemStack stack = new ItemStack(material);
+        ItemMeta meta = stack.getItemMeta();
+        meta.displayName(line(name, color));
+        List<Component> lines = new ArrayList<>();
+        for (String paragraph : lore) {
+            for (String part : wrap(paragraph)) lines.add(line(part, NamedTextColor.GRAY));
         }
+        meta.lore(lines);
+        stack.setItemMeta(meta);
+        return stack;
     }
 
-    public ItemStack makeItem(Material material, String displayName, String... lore) {
-
-        ItemStack item = new ItemStack(material);
-        ItemMeta itemMeta = item.getItemMeta();
-        itemMeta.setDisplayName(displayName);
-
-        itemMeta.setLore(Arrays.asList(lore));
-        item.setItemMeta(itemMeta);
-
-        return item;
+    private static Component line(String text, TextColor color) {
+        return Component.text(text, color).decoration(TextDecoration.ITALIC, false);
     }
 
+    /** Wraps at 40 characters and caps the tooltip so long lore stays on screen. */
+    private static List<String> wrap(String text) {
+        List<String> lines = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String word : text.split("\\s+")) {
+            if (!current.isEmpty() && current.length() + word.length() >= 40) {
+                lines.add(current.toString());
+                current.setLength(0);
+            }
+            if (!current.isEmpty()) current.append(' ');
+            current.append(word);
+        }
+        lines.add(current.toString());
+        if (lines.size() > 10) {
+            lines = new ArrayList<>(lines.subList(0, 10));
+            lines.add("...");
+        }
+        return lines;
+    }
 }

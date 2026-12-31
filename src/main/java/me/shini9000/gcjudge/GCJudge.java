@@ -1,118 +1,69 @@
 package me.shini9000.gcjudge;
 
-import me.shini9000.gcjudge.commands.*;
-import me.shini9000.gcjudge.listener.MenuListener;
-import me.shini9000.gcjudge.sql.SQLite;
-import me.shini9000.gcjudge.sql.SQLCreate;
-import me.shini9000.gcjudge.utils.LPUtils;
-import me.shini9000.gcjudge.utils.PlayerMenuUtils;
+import me.shini9000.gcjudge.data.PlotRepository;
+import me.shini9000.gcjudge.gui.Menu;
+import me.shini9000.gcjudge.gui.MenuListener;
+import me.shini9000.gcjudge.gui.Menus;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.luckperms.api.LuckPerms;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.sql.SQLException;
-import java.util.HashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.io.File;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.logging.Level;
 
-import static me.shini9000.gcjudge.utils.PlayerMenuUtils.playerMenuUtilityMap;
+public final class GCJudge extends JavaPlugin {
 
-public final class GCJudge extends JavaPlugin implements Listener {
-
-    private static GCJudge plugin;
-    private ExecutorService dbExecutor;
-    public ExecutorService db() { return dbExecutor; }
-    public SQLCreate data;
-    public SQLite SQL;
-    public LuckPerms luckPerms;
-
-    private static final HashMap<Player, PlayerMenuUtils> playerMenuUtilsMap = new HashMap<>();
+    private PlotRepository repository;
 
     @Override
     public void onEnable() {
-        getServer().getPluginManager().registerEvents(new me.shini9000.gcjudge.listener.QuitListener(), this);
-        dbExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "GCJudge-DB"));
-
-        Bukkit.getConsoleSender().sendMessage("Enabling plugin: "
-                + getDescription().getName()
-                + " Version: "
-                + getDescription().getVersion());
-        //noinspection ResultOfMethodCallIgnored
-        getConfig().options().copyDefaults();
-        saveDefaultConfig();
-
-        new Submit(this);
-        new Judge(this);
-        new SetPlotTitle(this);
-        new SetPlotLore(this);
-        new SetPlotComment(this);
-        new MenuListener(this);
-
-        // Load an instance of 'LuckPerms' using the services manager.
-        this.luckPerms = getServer().getServicesManager().load(LuckPerms.class);
-
-        new LPUtils(this.luckPerms);
-
-        this.SQL = new SQLite(this);
-        this.data = new SQLCreate(this);
-
+        getDataFolder().mkdirs();
+        LuckPerms luckPerms = getServer().getServicesManager().load(LuckPerms.class);
+        repository = new PlotRepository(new File(getDataFolder(), "gcjudge.db"));
         try {
-            SQL.openConnection();
-        } catch (SQLException e) {
-            Bukkit.getLogger().info("Database not connected.");
-            e.printStackTrace();
+            repository.init().join(); // the one deliberate wait: startup, before any player is on
+        } catch (RuntimeException e) {
+            getLogger().log(Level.SEVERE, "Could not open the database, disabling", e);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
         }
-
-        try {
-            if (SQL.checkConnection()){
-                Bukkit.getLogger().info("Database is connected.");
-                data.createTable();
-                this.getServer().getPluginManager().registerEvents(this, this);
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-
+        Menus menus = new Menus(this, repository, new Ranks(luckPerms));
+        getServer().getPluginManager().registerEvents(new MenuListener(this), this);
+        new Commands(this, menus).register();
     }
 
     @Override
     public void onDisable() {
-        dbExecutor.shutdown();
-        try { dbExecutor.awaitTermination(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
-
-        Bukkit.getConsoleSender().sendMessage(getDescription().getName());
-        try {
-            SQL.closeConnection();
-        } catch (SQLException e) {
-            e.printStackTrace();
+        for (Player p : getServer().getOnlinePlayers()) {
+            if (p.getOpenInventory().getTopInventory().getHolder() instanceof Menu) p.closeInventory();
         }
+        if (repository != null) repository.close();
     }
 
-    public static GCJudge getInstance() {
-        return (GCJudge) getPlugin(GCJudge.class);
+    PlotRepository repository() { return repository; }
+
+    /** Waits for async work without blocking, then continues on the main thread. */
+    public <T> void then(Player player, CompletableFuture<T> future, Consumer<T> action) {
+        future.whenComplete((value, error) -> {
+            if (error != null) getLogger().log(Level.SEVERE, "GCJudge task failed", error);
+            if (!isEnabled()) return;
+            getServer().getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                if (error != null) error(player, "Something went wrong, check the console.");
+                else action.accept(value);
+            });
+        });
     }
 
-    //Provide a player and return a menu system for that player
-    //create one if they don't already have one
-    public static PlayerMenuUtils getPlayerMenuUtils(Player p) {
-        PlayerMenuUtils playerMenuUtils;
-        if (!(playerMenuUtilsMap.containsKey(p))) { //See if the player has a playermenutils "saved" for them
-
-            //This player doesn't. Make one for them and add it to the hashmap
-            playerMenuUtils = new PlayerMenuUtils(p);
-            playerMenuUtilsMap.put(p, playerMenuUtils);
-
-            return playerMenuUtils;
-        } else {
-            return playerMenuUtilsMap.get(p); //Return the object by using the provided player
-        }
+    public static void info(Player p, String message) {
+        p.sendMessage(Component.text(message, NamedTextColor.GOLD));
     }
-    public static GCJudge getPlugin() {
-        return plugin;
-    }
-    public static void removePlayerMenuUtils(Player p) { playerMenuUtilityMap.remove(p); }
 
+    public static void error(Player p, String message) {
+        p.sendMessage(Component.text(message, NamedTextColor.RED));
+    }
 }
